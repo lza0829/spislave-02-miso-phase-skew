@@ -1,5 +1,7 @@
 // SPI 从设备（系统时钟域）：片选采样 → 移位装帧 → 寄存器读写
 // CPOL/CPHA 决定采样边与更新边；身份寄存器只读
+// 相位稳健性：SCLK 经两级同步后再做沿检测，沿脉冲只来自同步寄存器，
+// 避免 SCLK 边沿与系统钟同刻时组合沿线在调度中取到旧值而丢沿（miso 错位一截）。
 module spi_slave #(
     parameter CPOL = 0,
     parameter CPHA = 0,
@@ -32,11 +34,13 @@ module spi_slave #(
     reg [7:0] sh_out;
     reg       is_write;
     reg [6:0] addr;
-    reg       sclk_q;
+    reg       sclk_s1;   // SCLK 第一级同步
+    reg       sclk_s2;   // SCLK 第二级同步（沿检测基准）
     reg       cs_q;
 
-    wire sclk_rise = (sclk == 1'b1) && (sclk_q == 1'b0);
-    wire sclk_fall = (sclk == 1'b0) && (sclk_q == 1'b1);
+    // 沿检测只比较两级同步寄存器：新电平在 sclk_s1、旧电平在 sclk_s2。
+    wire sclk_rise = sclk_s1 && !sclk_s2;
+    wire sclk_fall = !sclk_s1 && sclk_s2;
     wire sample_edge = ((CPOL == 0 && CPHA == 0) || (CPOL == 1 && CPHA == 1)) ? sclk_rise : sclk_fall;
     wire update_edge = ((CPOL == 0 && CPHA == 0) || (CPOL == 1 && CPHA == 1)) ? sclk_fall : sclk_rise;
     wire cs_fall = (cs_n == 1'b0) && (cs_q == 1'b1);
@@ -62,7 +66,8 @@ module spi_slave #(
             sh_out <= 8'h00;
             is_write <= 1'b0;
             addr <= 7'd0;
-            sclk_q <= CPOL[0];
+            sclk_s1 <= CPOL[0];
+            sclk_s2 <= CPOL[0];
             cs_q <= 1'b1;
             miso <= 1'b0;
             busy <= 1'b0;
@@ -75,7 +80,8 @@ module spi_slave #(
             regs[6] <= 8'h00;
             regs[7] <= 8'h31;
         end else begin
-            sclk_q <= sclk;
+            sclk_s1 <= sclk;
+            sclk_s2 <= sclk_s1;
             cs_q <= cs_n;
 
             if (cs_rise) begin
@@ -84,7 +90,7 @@ module spi_slave #(
                 state <= ST_IDLE;
                 bit_cnt <= 3'd0;
                 busy <= 1'b0;
-                miso <= 1'b0;
+                miso <= 1'b0;       // 片选释放后串出归静，不得残留末位翻转
                 regs[1] <= 8'h00;
             end else if (cs_n == 1'b0) begin
                 busy <= 1'b1;
